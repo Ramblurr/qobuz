@@ -100,7 +100,9 @@ type CredentialStore = {
 
 ### `createKeychainStore(options?)`
 
-Persists credentials in the **macOS Keychain** via the `security` CLI (macOS only).
+Persists credentials in the system keychain: the **macOS Keychain** via the `security` CLI on macOS, and the **Secret Service** (GNOME Keyring, KWallet) via libsecret's `secret-tool` on Linux. `service` and `account` become the Secret Service item's attributes, and the secret reaches `secret-tool` on stdin, never on the command line.
+
+On Linux, `load()` returns `undefined` when nothing is stored, and throws when `secret-tool` is missing or no Secret Service is running.
 
 ```ts
 import { createKeychainStore } from "@kud/qobuz"

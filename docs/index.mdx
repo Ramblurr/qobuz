@@ -10,8 +10,8 @@ description: "Reverse-engineered Qobuz API client for Node.js — typed search, 
 Qobuz has no public API and guards login behind a captcha, so `@kud/qobuz` never
 handles passwords. Instead you give it a `user_auth_token` borrowed from a
 logged-in browser session, and a pluggable credential store keeps it — in-memory,
-the macOS Keychain, or your own implementation. Every request rides on that
-token; the library never sees a password.
+the macOS Keychain, the Linux Secret Service, or your own implementation. Every
+request rides on that token; the library never sees a password.
 
 ## 📦 Install
 

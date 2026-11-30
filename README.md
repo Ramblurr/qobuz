@@ -13,7 +13,7 @@
 ## Features
 
 - **Token auth, captcha-proof** — authenticates with a `user_auth_token` borrowed from your logged-in browser; no password handling, no captcha walls.
-- **Pluggable credential store** — ships in-memory and macOS Keychain implementations; bring your own.
+- **Pluggable credential store** — ships in-memory and system keychain implementations (macOS Keychain, or the Secret Service on Linux); bring your own.
 - **Typed resources** — search, albums, artists, tracks, playlists, favourites — clean camelCase domain types mapped from the raw API.
 - **Deep links** — build `open.qobuz.com` URLs to open anything in the Qobuz app.
 - **Now playing** — read the track the Qobuz desktop app is currently playing (macOS), bypassing the OS now-playing system Qobuz never registers with.
@@ -45,6 +45,8 @@ import { createQobuzClient, createKeychainStore } from "@kud/qobuz"
 
 const client = await createQobuzClient({ store: createKeychainStore() })
 ```
+
+`createKeychainStore()` uses the macOS Keychain on macOS. On Linux it stores the token in the Secret Service (GNOME Keyring, KWallet) through `secret-tool`, so install libsecret (`libsecret-tools` on Debian and Ubuntu, `libsecret` on Fedora and Arch).
 
 Prefer the terminal? The companion CLI [`@kud/qobuz-cli`](https://kud.io/projects/qobuz-cli) wraps all of this in a `qobuz login` flow.
 
