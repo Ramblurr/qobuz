@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process"
+import { finished } from "node:stream/promises"
 import { promisify } from "node:util"
 
 const exec = promisify(execFile)
@@ -98,46 +99,75 @@ const secretServiceError = (error: unknown) => {
   )
 }
 
-// secret-tool exits 1 without a message when no item matches.
-const nothingStored = (error: unknown) => {
-  const failure = error as ExecFailure
-  return failure.code === 1 && failure.stderr === ""
+const runSecretTool = async (args: string[], input = "") => {
+  const pending = exec("secret-tool", args)
+  const stdin = pending.child.stdin!
+  stdin.end(input)
+  const [ran, wrote] = await Promise.allSettled([pending, finished(stdin)])
+  if (ran.status === "rejected") throw ran.reason
+  if (wrote.status === "rejected") throw wrote.reason
+  return ran.value.stdout
 }
 
-const secretTool = async (
-  args: string[],
-  input = "",
-): Promise<string | undefined> => {
-  const pending = exec("secret-tool", args)
-  pending.child.stdin?.end(input)
-  try {
-    const { stdout } = await pending
-    return stdout
-  } catch (error) {
-    if (nothingStored(error)) return undefined
+const secretTool = (args: string[], input?: string) =>
+  runSecretTool(args, input).catch((error: unknown) => {
+    throw secretServiceError(error)
+  })
+
+const attributes = (service: string, account: string) => [
+  "--",
+  "service",
+  service,
+  "account",
+  account,
+]
+
+// secret-tool exits 1 without a message both when no item matches and when
+// the matching item stays locked, so a match found by search means locked.
+const unlessLocked = async (
+  error: unknown,
+  service: string,
+  account: string,
+) => {
+  const failure = error as ExecFailure
+  if (failure.code !== 1 || failure.stderr !== "") {
     throw secretServiceError(error)
   }
+  if (await secretTool(["search", ...attributes(service, account)])) {
+    throw new Error(
+      `The Secret Service entry for service "${service}", account "${account}" is locked. Unlock your keyring and try again.`,
+    )
+  }
+  return undefined
 }
 
 const secretService: KeychainBackend = {
   load: (service, account) =>
-    secretTool(["lookup", "service", service, "account", account]),
+    runSecretTool(["lookup", ...attributes(service, account)]).catch(
+      (error: unknown) => unlessLocked(error, service, account),
+    ),
   save: async (service, account, value) => {
     await secretTool(
       [
         "store",
         `--label=${service} (${account})`,
-        "service",
-        service,
-        "account",
-        account,
+        ...attributes(service, account),
       ],
       value,
     )
   },
   clear: async (service, account) => {
-    await secretTool(["clear", "service", service, "account", account])
+    await runSecretTool(["clear", ...attributes(service, account)]).catch(
+      (error: unknown) => unlessLocked(error, service, account),
+    )
   },
+}
+
+const keychainBackends: Partial<Record<NodeJS.Platform, KeychainBackend>> = {
+  linux: secretService,
+  freebsd: secretService,
+  openbsd: secretService,
+  netbsd: secretService,
 }
 
 export const createKeychainStore = (
@@ -145,7 +175,7 @@ export const createKeychainStore = (
 ): CredentialStore => {
   const service = options.service ?? "qobuz"
   const account = options.account ?? "credentials"
-  const backend = process.platform === "darwin" ? macosKeychain : secretService
+  const backend = keychainBackends[process.platform] ?? macosKeychain
 
   return {
     load: async () => {

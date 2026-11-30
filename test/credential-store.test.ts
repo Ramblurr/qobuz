@@ -5,18 +5,39 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { createKeychainStore } from "../src/index.js"
 
 // Stands in for libsecret's secret-tool: one file per attribute set, every
-// invocation's argv appended to argv.log.
+// invocation's argv appended to argv.log. Like the real tool it parses
+// options anywhere before `--`, and a `locked` file in its directory makes it
+// behave as a locked collection does.
 const FAKE_SECRET_TOOL = `#!/bin/sh
 dir=$(dirname "$0")
 printf '%s\\n' "$*" >> "$dir/argv.log"
 command=$1
 shift
-case $1 in --label=*) shift ;; esac
-item="$dir/item-$(printf '%s' "$*" | tr ' /' '__')"
+attributes=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --) shift; attributes="$attributes $*"; break ;;
+    --label=*) ;;
+    --help) echo "usage: secret-tool store --label='label' attribute value ..."; exit 0 ;;
+    -*) echo "secret-tool: Unknown option $1" >&2; exit 1 ;;
+    *) attributes="$attributes $1" ;;
+  esac
+  shift
+done
+item="$dir/item-$(printf '%s' "$attributes" | cksum | cut -d' ' -f1)"
+[ -f "$dir/locked" ] && locked=1
 case $command in
   store) cat > "$item" ;;
-  lookup) [ -f "$item" ] || exit 1; cat "$item" ;;
-  clear) [ -f "$item" ] || exit 1; rm "$item" ;;
+  lookup) [ -z "$locked" ] && [ -f "$item" ] || exit 1; cat "$item" ;;
+  clear) [ -z "$locked" ] && [ -f "$item" ] || exit 1; rm "$item" ;;
+  search)
+    [ -f "$item" ] || exit 0
+    echo "[/1]"
+    if [ -n "$locked" ]; then
+      echo "secret-tool: Cannot get secret of a locked object" >&2
+    else
+      echo "secret = $(cat "$item")"
+    fi ;;
 esac
 `
 
@@ -25,12 +46,23 @@ echo "secret-tool: Could not connect: No such file or directory" >&2
 exit 1
 `
 
+const SILENTLY_FAILING_SECRET_TOOL = `#!/bin/sh
+exit 1
+`
+
+const EARLY_EXITING_SECRET_TOOL = `#!/bin/sh
+exit 0
+`
+
 const credentials = { appId: "100000001", token: "SECRET-TOKEN" }
 
-describe("createKeychainStore on Linux", () => {
+describe("createKeychainStore", () => {
   const platform = process.platform
   const path = process.env.PATH
   let bin: string
+
+  const usePlatform = (value: NodeJS.Platform) =>
+    Object.defineProperty(process, "platform", { value })
 
   const installSecretTool = async (script: string) => {
     await writeFile(join(bin, "secret-tool"), script)
@@ -38,16 +70,19 @@ describe("createKeychainStore on Linux", () => {
     process.env.PATH = [bin, path].join(delimiter)
   }
 
+  const lockCollection = () => writeFile(join(bin, "locked"), "")
+  const unlockCollection = () => rm(join(bin, "locked"))
+
   const invocations = async () =>
     (await readFile(join(bin, "argv.log"), "utf8")).trim().split("\n")
 
   beforeEach(async () => {
     bin = await mkdtemp(join(tmpdir(), "qobuz-secret-tool-"))
-    Object.defineProperty(process, "platform", { value: "linux" })
+    usePlatform("linux")
   })
 
   afterEach(async () => {
-    Object.defineProperty(process, "platform", { value: platform })
+    usePlatform(platform)
     process.env.PATH = path
     await rm(bin, { recursive: true, force: true })
   })
@@ -64,24 +99,25 @@ describe("createKeychainStore on Linux", () => {
 
     await store.clear()
     expect(await store.load()).toBeUndefined()
-    expect(await invocations()).toEqual([
-      "store --label=qobuz-test (me) service qobuz-test account me",
-      "lookup service qobuz-test account me",
-      "clear service qobuz-test account me",
-      "lookup service qobuz-test account me",
-    ])
   })
 
-  it("keeps the secret out of the command line", async () => {
+  it("keys the secret by service and account, never passing it in argv", async () => {
     await installSecretTool(FAKE_SECRET_TOOL)
 
     await createKeychainStore().save(credentials)
 
-    const log = await invocations()
-    expect(log).toEqual([
-      "store --label=qobuz (credentials) service qobuz account credentials",
-    ])
-    expect(log.join("\n")).not.toContain(credentials.token)
+    const [store] = await invocations()
+    expect(store).toMatch(/^store .* service qobuz account credentials$/)
+    expect(store).not.toContain(credentials.token)
+  })
+
+  it("treats option-like service and account values as attributes", async () => {
+    await installSecretTool(FAKE_SECRET_TOOL)
+    const store = createKeychainStore({ account: "--help" })
+
+    await store.save(credentials)
+
+    expect(await store.load()).toMatchObject(credentials)
   })
 
   it("loads undefined when nothing is stored", async () => {
@@ -94,6 +130,43 @@ describe("createKeychainStore on Linux", () => {
     await installSecretTool(FAKE_SECRET_TOOL)
 
     await expect(createKeychainStore().clear()).resolves.toBeUndefined()
+  })
+
+  it("reports a locked entry instead of reading as logged out", async () => {
+    await installSecretTool(FAKE_SECRET_TOOL)
+    const store = createKeychainStore()
+    await store.save(credentials)
+    await lockCollection()
+
+    await expect(store.load()).rejects.toThrow(/locked/)
+  })
+
+  it("fails to clear a locked entry and leaves it stored", async () => {
+    await installSecretTool(FAKE_SECRET_TOOL)
+    const store = createKeychainStore()
+    await store.save(credentials)
+    await lockCollection()
+
+    await expect(store.clear()).rejects.toThrow(/locked/)
+    await unlockCollection()
+    expect(await store.load()).toMatchObject(credentials)
+  })
+
+  it("fails to save when secret-tool exits 1 without a message", async () => {
+    await installSecretTool(SILENTLY_FAILING_SECRET_TOOL)
+
+    await expect(createKeychainStore().save(credentials)).rejects.toThrow(
+      /Secret Service/,
+    )
+  })
+
+  it("fails to save when secret-tool exits before reading the secret", async () => {
+    await installSecretTool(EARLY_EXITING_SECRET_TOOL)
+    const token = "x".repeat(1024 * 1024)
+
+    await expect(
+      createKeychainStore().save({ ...credentials, token }),
+    ).rejects.toThrow(/EPIPE/)
   })
 
   it("explains how to fix a missing secret-tool", async () => {
@@ -115,5 +188,15 @@ describe("createKeychainStore on Linux", () => {
     )
     await expect(store.save(credentials)).rejects.toThrow(/Could not connect/)
     await expect(store.clear()).rejects.toThrow(/Could not connect/)
+  })
+
+  it("keeps the macOS behaviour on platforms without a Secret Service", async () => {
+    usePlatform("win32")
+    process.env.PATH = bin
+    const store = createKeychainStore()
+
+    expect(await store.load()).toBeUndefined()
+    await expect(store.clear()).resolves.toBeUndefined()
+    await expect(store.save(credentials)).rejects.toThrow(/ENOENT/)
   })
 })
