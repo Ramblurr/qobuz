@@ -35,24 +35,124 @@ export type KeychainStoreOptions = {
   account?: string
 }
 
+type KeychainBackend = {
+  load: (service: string, account: string) => Promise<string | undefined>
+  save: (service: string, account: string, value: string) => Promise<void>
+  clear: (service: string, account: string) => Promise<void>
+}
+
+const macosKeychain: KeychainBackend = {
+  load: async (service, account) => {
+    try {
+      const { stdout } = await exec("security", [
+        "find-generic-password",
+        "-s",
+        service,
+        "-a",
+        account,
+        "-w",
+      ])
+      return stdout
+    } catch {
+      return undefined
+    }
+  },
+  save: async (service, account, value) => {
+    await exec("security", [
+      "add-generic-password",
+      "-U",
+      "-s",
+      service,
+      "-a",
+      account,
+      "-w",
+      value,
+    ])
+  },
+  clear: async (service, account) => {
+    try {
+      await exec("security", [
+        "delete-generic-password",
+        "-s",
+        service,
+        "-a",
+        account,
+      ])
+    } catch {
+      // nothing stored — nothing to clear
+    }
+  },
+}
+
+type ExecFailure = { code?: number | string; stderr?: string }
+
+const secretServiceError = (error: unknown) => {
+  const failure = error as ExecFailure
+  const reason =
+    failure.code === "ENOENT"
+      ? "secret-tool not found"
+      : failure.stderr?.trim() || String(error)
+  return new Error(
+    `Could not reach the Secret Service (${reason}). Install libsecret (secret-tool) and make sure a Secret Service such as GNOME Keyring or KWallet is running.`,
+    { cause: error },
+  )
+}
+
+// secret-tool exits 1 without a message when no item matches.
+const nothingStored = (error: unknown) => {
+  const failure = error as ExecFailure
+  return failure.code === 1 && failure.stderr === ""
+}
+
+const secretTool = async (
+  args: string[],
+  input = "",
+): Promise<string | undefined> => {
+  const pending = exec("secret-tool", args)
+  pending.child.stdin?.end(input)
+  try {
+    const { stdout } = await pending
+    return stdout
+  } catch (error) {
+    if (nothingStored(error)) return undefined
+    throw secretServiceError(error)
+  }
+}
+
+const secretService: KeychainBackend = {
+  load: (service, account) =>
+    secretTool(["lookup", "service", service, "account", account]),
+  save: async (service, account, value) => {
+    await secretTool(
+      [
+        "store",
+        `--label=${service} (${account})`,
+        "service",
+        service,
+        "account",
+        account,
+      ],
+      value,
+    )
+  },
+  clear: async (service, account) => {
+    await secretTool(["clear", "service", service, "account", account])
+  },
+}
+
 export const createKeychainStore = (
   options: KeychainStoreOptions = {},
 ): CredentialStore => {
   const service = options.service ?? "qobuz"
   const account = options.account ?? "credentials"
+  const backend = process.platform === "darwin" ? macosKeychain : secretService
 
   return {
     load: async () => {
+      const value = await backend.load(service, account)
+      if (value === undefined) return undefined
       try {
-        const { stdout } = await exec("security", [
-          "find-generic-password",
-          "-s",
-          service,
-          "-a",
-          account,
-          "-w",
-        ])
-        return JSON.parse(stdout.trim()) as StoredCredentials
+        return JSON.parse(value.trim()) as StoredCredentials
       } catch {
         return undefined
       }
@@ -62,29 +162,8 @@ export const createKeychainStore = (
         ...credentials,
         savedAt: credentials.savedAt ?? new Date().toISOString(),
       })
-      await exec("security", [
-        "add-generic-password",
-        "-U",
-        "-s",
-        service,
-        "-a",
-        account,
-        "-w",
-        value,
-      ])
+      await backend.save(service, account, value)
     },
-    clear: async () => {
-      try {
-        await exec("security", [
-          "delete-generic-password",
-          "-s",
-          service,
-          "-a",
-          account,
-        ])
-      } catch {
-        // nothing stored — nothing to clear
-      }
-    },
+    clear: () => backend.clear(service, account),
   }
 }
