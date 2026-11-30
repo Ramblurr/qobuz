@@ -113,11 +113,13 @@ describe("createKeychainStore", () => {
 
   it("treats option-like service and account values as attributes", async () => {
     await installSecretTool(FAKE_SECRET_TOOL)
-    const store = createKeychainStore({ account: "--help" })
+    const store = createKeychainStore({ service: "--label=x", account: "--help" })
 
     await store.save(credentials)
-
     expect(await store.load()).toMatchObject(credentials)
+
+    await store.clear()
+    expect(await store.load()).toBeUndefined()
   })
 
   it("loads undefined when nothing is stored", async () => {
@@ -138,7 +140,7 @@ describe("createKeychainStore", () => {
     await store.save(credentials)
     await lockCollection()
 
-    await expect(store.load()).rejects.toThrow(/locked/)
+    await expect(store.load()).rejects.toThrow(/is locked\. Unlock/)
   })
 
   it("fails to clear a locked entry and leaves it stored", async () => {
@@ -147,7 +149,7 @@ describe("createKeychainStore", () => {
     await store.save(credentials)
     await lockCollection()
 
-    await expect(store.clear()).rejects.toThrow(/locked/)
+    await expect(store.clear()).rejects.toThrow(/is locked\. Unlock/)
     await unlockCollection()
     expect(await store.load()).toMatchObject(credentials)
   })

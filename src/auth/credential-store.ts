@@ -92,7 +92,7 @@ const secretServiceError = (error: unknown) => {
   const reason =
     failure.code === "ENOENT"
       ? "secret-tool not found"
-      : failure.stderr?.trim() || String(error)
+      : failure.stderr?.trim() || String(error).trim()
   return new Error(
     `Could not reach the Secret Service (${reason}). Install libsecret (secret-tool) and make sure a Secret Service such as GNOME Keyring or KWallet is running.`,
     { cause: error },
@@ -102,8 +102,9 @@ const secretServiceError = (error: unknown) => {
 const runSecretTool = async (args: string[], input = "") => {
   const pending = exec("secret-tool", args)
   const stdin = pending.child.stdin!
+  const written = finished(stdin)
   stdin.end(input)
-  const [ran, wrote] = await Promise.allSettled([pending, finished(stdin)])
+  const [ran, wrote] = await Promise.allSettled([pending, written])
   if (ran.status === "rejected") throw ran.reason
   if (wrote.status === "rejected") throw wrote.reason
   return ran.value.stdout
