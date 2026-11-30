@@ -8,7 +8,7 @@ All notable changes to `@kud/qobuz` are documented here.
 
 ### Highlights
 
-- **Credentials persist on Linux too.** `createKeychainStore()` now stores the token in the Secret Service (GNOME Keyring, KWallet) through libsecret's `secret-tool` on Linux, keyed by the same `service` and `account` attributes, and keeps using the macOS Keychain on macOS. The secret travels on stdin rather than the command line, and a missing `secret-tool` or an unreachable Secret Service throws an error explaining what to install instead of reading as logged out.
+- **Credentials persist on Linux too.** `createKeychainStore()` now stores the token in the Secret Service (GNOME Keyring, KWallet) through libsecret's `secret-tool` on Linux and the BSDs, keyed by the same `service` and `account` attributes, and keeps using the macOS Keychain on macOS. The secret travels on stdin rather than the command line, and a missing `secret-tool`, an unreachable Secret Service, or a locked item throws an error instead of reading as logged out. Other platforms keep the previous behaviour.
 
 ---
 
